@@ -6,35 +6,39 @@ import SwiftUI
 private let showMenuNotification = Notification.Name("local.anik.WorkMode.showSettings")
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private static let settingsIdleTimeout: TimeInterval = 30
+    private static let mouseDownEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+
     private var model: AppModel!
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
-    private var keyMonitor: Any?
     private let toast = ToastController()
+    private var settingsEventMonitor: Any?
+    private var outsideClickMonitor: Any?
+    private var settingsIdleTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         configureEditingMenu()
-        model = AppModel()
+        model = AppModel(resumeKeepAwake: CommandLine.arguments.contains("--resume-keep-awake"))
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggleMenu)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         popover.animates = false
+        popover.behavior = .applicationDefined
         popover.delegate = self
         let controller = NSHostingController(rootView: MenuView(model: model))
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
 
         model.onStatusChange = { [weak self] in self?.updateStatus() }
-        model.onFeedback = { [weak self] enabled in
+        model.onFeedback = { [weak self] in
             guard let self else { return }
             // The open dropdown already shows the result; avoid a second prompt.
-            if self.popover.isShown {
-                self.toast.updatePinnedToast(enabled: enabled)
-            } else {
-                self.toast.show(enabled: enabled) { [weak self] panel in
+            if !self.popover.isShown {
+                self.toast.show(mode: self.model.mode, enabled: self.model.isEnabled) { [weak self] panel in
                     guard let self else { panel.orderOut(nil); return }
                     self.openSettingsFromToast(panel)
                 }
@@ -42,16 +46,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         updateStatus()
 
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.popover.isShown,
-                  event.window === self.popover.contentViewController?.view.window else { return event }
-            if self.model.isRecording {
-                self.model.record(event)
-                return nil
-            }
-            if event.keyCode == 53 { self.popover.performClose(nil); return nil }
-            return event
-        }
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(showMenu),
                                                             name: showMenuNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake),
@@ -79,19 +73,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateStatus() {
         guard let button = statusItem.button else { return }
         button.image = StatusIcon.make(enabled: model.isEnabled, color: model.accentColor)
-        let state = model.isEnabled ? "已启用 · 电脑与屏幕保持唤醒" : "已关闭"
+        let state: String
+        switch model.mode {
+        case .off: state = "已关闭"
+        case .on: state = "已开启 · 电脑与屏幕保持唤醒"
+        case .auto: state = "自动 · " + model.autoStatusText
+        }
+        toast.updateVisibleToast(mode: model.mode, enabled: model.isEnabled)
         button.toolTip = "Work Mode \(state)"
         button.setAccessibilityLabel(button.toolTip)
     }
 
     @objc private func toggleMenu() {
-        if popover.isShown { popover.performClose(nil) } else { showMenu() }
+        if popover.isShown { popover.close() } else { showMenu() }
     }
 
     @objc private func showMenu() {
         guard let button = statusItem.button, !popover.isShown else { return }
         NSApp.activate(ignoringOtherApps: true)
-        popover.behavior = .transient
         showPopover(anchoredTo: button)
     }
 
@@ -99,7 +98,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         showMenu()
         // If the status item is hidden, anchor to the still-visible toast.
         if !popover.isShown, let anchor = panel.contentView {
-            popover.behavior = .semitransient
             showPopover(anchoredTo: anchor)
         }
         if !popover.isShown { toast.dismissPinnedToast() }
@@ -111,7 +109,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController?.view.window?.makeKey()
     }
 
+    func popoverDidShow(_ notification: Notification) {
+        let activity: NSEvent.EventTypeMask = [
+            .keyDown, .scrollWheel, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
+        ]
+        settingsEventMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.mouseDownEvents.union(activity)) { [weak self] event in
+            guard let self else { return event }
+            return self.handleSettingsEvent(event)
+        }
+        // The toast can open settings while another app is already active.
+        // Monitor clicks in other apps as well as those dispatched to Work Mode.
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: Self.mouseDownEvents) { [weak self] _ in
+            self?.popover.close()
+        }
+        let timer = Timer(timeInterval: Self.settingsIdleTimeout, repeats: false) { [weak self] _ in
+            self?.popover.close()
+        }
+        settingsIdleTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func handleSettingsEvent(_ event: NSEvent) -> NSEvent? {
+        guard popover.isShown else { return event }
+        let inSettings = event.window.map { $0 === popover.contentViewController?.view.window } ?? false
+        if [NSEvent.EventType.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
+           !inSettings, !toast.isPinnedWindow(event.window),
+           event.window == nil || event.window !== statusItem.button?.window {
+            popover.close()
+            return event
+        }
+        if inSettings || toast.isPinnedWindow(event.window) {
+            settingsIdleTimer?.fireDate = Date().addingTimeInterval(Self.settingsIdleTimeout)
+        }
+        if inSettings, event.type == .keyDown {
+            if model.isRecording {
+                model.record(event)
+                return nil
+            }
+            if event.keyCode == 53 {
+                popover.close()
+                return nil
+            }
+        }
+        return event
+    }
+
+    private func stopMonitoringSettings() {
+        if let settingsEventMonitor { NSEvent.removeMonitor(settingsEventMonitor) }
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+        settingsEventMonitor = nil
+        outsideClickMonitor = nil
+        settingsIdleTimer?.invalidate()
+        settingsIdleTimer = nil
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        stopMonitoringSettings()
         toast.dismissPinnedToast()
         model.cancelRecording()
     }
@@ -128,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         DistributedNotificationCenter.default().removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        stopMonitoringSettings()
         model.shutdown()
     }
 }

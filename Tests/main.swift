@@ -150,6 +150,9 @@ do {
 }
 check(ownedWorkAssertions().isEmpty, "Object cleanup releases assertions")
 
+try checkAutomaticMode(defaults: defaults)
+checkAgentMonitor()
+
 typealias Remapper = FocusKeyRemapper
 let unrelated: [String: Any] = [Remapper.sourceKey: NSNumber(value: UInt64(0x700000039)),
                                  Remapper.destinationKey: NSNumber(value: UInt64(0x700000029))]

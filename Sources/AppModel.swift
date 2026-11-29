@@ -3,7 +3,9 @@ import Combine
 import ServiceManagement
 
 final class AppModel: ObservableObject {
+    @Published private(set) var mode: WorkMode = .off
     @Published private(set) var isEnabled = false
+    @Published private var agentSnapshot = AgentSnapshot()
     @Published private(set) var shortcut = Shortcut.load()
     @Published private(set) var accentColor = AccentColor.load()
     @Published private(set) var isRecording = false
@@ -13,28 +15,62 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginError: String?
     @Published var errorMessage: String?
     var onStatusChange: (() -> Void)?
-    var onFeedback: ((Bool) -> Void)?
+    var onFeedback: (() -> Void)?
 
     private let power = PowerManager()
     private let hotKey = HotKeyManager()
     private let focusKey = FocusKeyRemapper()
+    private let agents = AgentActivityMonitor()
 
-    init() {
-        hotKey.onPress = { [weak self] in self?.toggle() }
+    init(resumeKeepAwake: Bool = false) {
+        hotKey.onPress = { [weak self] in
+            guard let self else { return }
+            self.setMode(self.mode.next)
+        }
         restoreShortcut()
+        let initial = WorkMode.initial(in: .standard)
+        setMode(initial == .off && resumeKeepAwake ? .on : initial)
     }
 
-    func toggle() {
+    var autoStatusText: String {
+        agentSnapshot.needsPower && !isEnabled ? "未能阻止自动休眠" : agentSnapshot.statusText
+    }
+
+    func setMode(_ selection: WorkMode) {
+        guard selection != mode else { return }
+        let initial = AgentSnapshot()
         do {
-            if isEnabled { power.disable() } else { try power.enable() }
-            isEnabled = power.isEnabled
-            errorMessage = nil
-            onStatusChange?()
-            onFeedback?(isEnabled)
+            try updatePower(selection.shouldKeepAwake(agentActive: initial.needsPower))
         } catch {
             errorMessage = error.localizedDescription
             onStatusChange?()
+            return
         }
+        agents.stop()
+        mode = selection
+        selection.save(in: .standard)
+        agentSnapshot = initial
+        errorMessage = nil
+        if selection == .auto {
+            agents.start { [weak self] snapshot in
+                guard let self, self.mode == .auto else { return }
+                self.agentSnapshot = snapshot
+                do {
+                    try self.updatePower(snapshot.needsPower)
+                } catch {
+                    self.errorMessage = error.localizedDescription
+                }
+                self.onStatusChange?()
+            }
+        }
+        onStatusChange?()
+        onFeedback?()
+    }
+
+    private func updatePower(_ keepAwake: Bool) throws {
+        if keepAwake { try power.enable() }
+        else { power.disable() }
+        isEnabled = power.isEnabled
     }
 
     func beginRecording() {
@@ -142,6 +178,7 @@ final class AppModel: ObservableObject {
     }
 
     func shutdown() {
+        agents.stop()
         hotKey.unregister()
         focusKey.restore()
         power.disable()

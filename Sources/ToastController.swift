@@ -1,6 +1,16 @@
 import AppKit
 import SwiftUI
 
+private extension WorkMode {
+    var toastTitle: String {
+        switch self {
+        case .off: return "已关闭Work Mode"
+        case .on: return "已启用Work Mode"
+        case .auto: return "Work Mode · 自动"
+        }
+    }
+}
+
 private final class ToastPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -9,7 +19,7 @@ private final class ToastPanel: NSPanel {
 private final class ToastSettingsButton: NSButton {
     private let openSettings: () -> Void
 
-    init(frame: NSRect, enabled: Bool, openSettings: @escaping () -> Void) {
+    init(frame: NSRect, mode: WorkMode, openSettings: @escaping () -> Void) {
         self.openSettings = openSettings
         super.init(frame: frame)
         title = ""
@@ -18,11 +28,11 @@ private final class ToastSettingsButton: NSButton {
         target = self
         action = #selector(press)
         toolTip = "打开 Work Mode 设置"
-        updateLabel(enabled: enabled)
+        updateLabel(mode: mode)
     }
 
-    func updateLabel(enabled: Bool) {
-        setAccessibilityLabel(enabled ? "已启用 Work Mode，打开设置" : "已关闭 Work Mode，打开设置")
+    func updateLabel(mode: WorkMode) {
+        setAccessibilityLabel("\(mode.toastTitle)，打开设置")
     }
 
     required init?(coder: NSCoder) { nil }
@@ -49,6 +59,7 @@ private enum ToastLayout {
 }
 
 private struct ToastView: View {
+    let mode: WorkMode
     let enabled: Bool
     @Environment(\.colorScheme) private var colorScheme
 
@@ -67,10 +78,10 @@ private struct ToastView: View {
                 .frame(width: 36, height: 36)
                 .background(enabled ? Color(red: 0.80, green: 0.43, blue: 0.08) : Color.primary.opacity(0.07), in: Circle())
             VStack(alignment: .leading, spacing: 2) {
-                Text(enabled ? "已启用Work Mode" : "已关闭Work Mode")
+                Text(mode.toastTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text(enabled ? "电脑与屏幕保持唤醒" : "已恢复自动休眠")
+                Text(enabled ? "电脑与屏幕保持唤醒" : "允许系统自动休眠")
                     .font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -97,11 +108,16 @@ final class ToastController {
     private var panel: ToastPanel?
     private var dismissal: DispatchWorkItem?
 
-    func updatePinnedToast(enabled: Bool) {
-        guard dismissal == nil, let views = panel?.contentView?.subviews else { return }
+    func isPinnedWindow(_ window: NSWindow?) -> Bool {
+        guard let panel else { return false }
+        return dismissal == nil && panel === window
+    }
+
+    func updateVisibleToast(mode: WorkMode, enabled: Bool) {
+        guard let views = panel?.contentView?.subviews else { return }
         for view in views {
-            (view as? NSHostingView<ToastView>)?.rootView = ToastView(enabled: enabled)
-            (view as? ToastSettingsButton)?.updateLabel(enabled: enabled)
+            (view as? NSHostingView<ToastView>)?.rootView = ToastView(mode: mode, enabled: enabled)
+            (view as? ToastSettingsButton)?.updateLabel(mode: mode)
         }
     }
 
@@ -111,7 +127,7 @@ final class ToastController {
         panel = nil
     }
 
-    func show(enabled: Bool, openSettings: @escaping (NSPanel) -> Void) {
+    func show(mode: WorkMode, enabled: Bool, openSettings: @escaping (NSPanel) -> Void) {
         dismissal?.cancel()
         panel?.orderOut(nil)
         panel = nil
@@ -133,12 +149,12 @@ final class ToastController {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         let content = NSView(frame: NSRect(origin: .zero, size: size))
-        let hostingView = NSHostingView(rootView: ToastView(enabled: enabled))
+        let hostingView = NSHostingView(rootView: ToastView(mode: mode, enabled: enabled))
         hostingView.frame = content.bounds
         content.addSubview(hostingView)
         // Let the AppKit control receive the first click while another app is active.
         let buttonFrame = content.bounds.insetBy(dx: ToastLayout.shadowPadding, dy: ToastLayout.shadowPadding)
-        let button = ToastSettingsButton(frame: buttonFrame, enabled: enabled) { [weak self, weak panel] in
+        let button = ToastSettingsButton(frame: buttonFrame, mode: mode) { [weak self, weak panel] in
             guard let self, let panel, self.panel === panel, let dismissal = self.dismissal else { return }
             dismissal.cancel()
             self.dismissal = nil
@@ -161,7 +177,7 @@ final class ToastController {
             panel.animator().setFrameOrigin(rect.origin)
         }
         NSAccessibility.post(element: panel, notification: .announcementRequested,
-                             userInfo: [.announcement: enabled ? "已启用Work Mode" : "已关闭Work Mode",
+                             userInfo: [.announcement: mode.toastTitle,
                                         .priority: NSAccessibilityPriorityLevel.high.rawValue])
 
         let dismissal = DispatchWorkItem { [weak self, weak panel] in

@@ -16,22 +16,31 @@ struct MenuView: View {
     private var accent: Color { Color(nsColor: model.accentColor.nsColor) }
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
 
+    private var statusText: String {
+        switch model.mode {
+        case .off: return "允许系统自动休眠"
+        case .on: return model.isEnabled ? "电脑与屏幕保持唤醒" : "未能保持唤醒"
+        case .auto: return model.autoStatusText
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Work Mode").font(.system(size: 14, weight: .semibold))
-                    Text(model.isEnabled ? "已开启 · 电脑与屏幕保持唤醒" : "已关闭 · 自动休眠")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("Work Mode", isOn: Binding(get: { model.isEnabled }, set: { _ in model.toggle() }))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(accent)
-                    .accessibilityLabel("Work Mode")
-                    .accessibilityIdentifier("workModeToggle")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Work Mode").font(.system(size: 14, weight: .semibold))
+                Text(statusText)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            Picker("工作模式", selection: Binding(get: { model.mode }, set: model.setMode)) {
+                Text("关闭").tag(WorkMode.off)
+                Text("开启").tag(WorkMode.on)
+                Text("自动").tag(WorkMode.auto)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .accessibilityLabel("工作模式")
+            .accessibilityIdentifier("workModePicker")
 
             Divider()
 
@@ -156,7 +165,8 @@ struct MenuView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("Work Mode \(version) · MIT 开源")
                         .fontWeight(.medium)
-                    Text("运行 AI 前按 \(model.shortcut.displayName) 开启，结束后再按一次。彩色为开启，灰色为关闭。")
+                    Text("按 \(model.shortcut.displayName) 依次切换关闭、开启和自动。太阳亮起表示电脑正在保持唤醒。")
+                    Text("自动检测 Codex、WorkBuddy、Antigravity 和 Claude Code。所有任务结束后，Mac 按系统的闲置时间休眠。")
                     Text(model.focusKeyCaptured ? "内置 F6 月亮键已接管；退出后恢复。" : "自定义快捷键可在其他应用中使用。")
                     Text("仅阻止闲置休眠。合盖、手动睡眠仍生效；不会静音通知。")
                     Link(destination: URL(string: "https://github.com/AnikYang/work-mode")!) {
