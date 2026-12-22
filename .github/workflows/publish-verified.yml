@@ -1,0 +1,48 @@
+name: Publish verified Work Mode 1.6.0
+on:
+  push:
+    branches: [distribution/v1.6.0]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish-local-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the source, bundle version, helpers and exact locally tested ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/{owner}/{repo}/commits/main --jq .sha)" = "976d09883ec0a9ffeff7a9d9168e7bef94b888e0"
+          test "$(gh api repos/{owner}/{repo}/commits/$GITHUB_SHA --jq '.parents[0].sha')" = "976d09883ec0a9ffeff7a9d9168e7bef94b888e0"
+          cd dist
+          echo 'cf33a5439268a3a7a0192e27ed35d95d798ff6f7996c97118b3fe9c55c9fd884  Work-Mode-arm64.zip' > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          python3 - <<'PY'
+          import plistlib, zipfile
+          with zipfile.ZipFile("Work-Mode-arm64.zip") as archive:
+              app = "Work Mode.app/Contents/"
+              assert archive.testzip() is None
+              assert archive.read(app+"Info.plist") == open("../Resources/Info.plist","rb").read()
+              assert plistlib.loads(archive.read(app+"Info.plist"))["CFBundleShortVersionString"] == "1.6.0"
+              for part in ["MacOS/WorkMode", "Helpers/WorkModeEvent", "_CodeSignature/CodeResources", "Resources/DeepSeekPlugin/index.js", "Resources/OpenCode.js"]:
+                  assert archive.read(app+part)
+          PY
+      - name: Publish only if the macOS runner is still queued
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v1.6.0 >/dev/null 2>&1; then exit 0; fi
+          state="$(gh api repos/{owner}/{repo}/actions/runs/51112678687 --jq .status)"
+          if [[ "$state" != "queued" ]]; then
+            echo "The hosted build has already started. Leaving publishing to it."
+            exit 0
+          fi
+          gh release create v1.6.0 dist/Work-Mode-arm64.zip dist/SHA256SUMS.txt \
+            --target "976d09883ec0a9ffeff7a9d9168e7bef94b888e0" --latest --title "Work Mode v1.6.0" --notes-file dist/notes.md
