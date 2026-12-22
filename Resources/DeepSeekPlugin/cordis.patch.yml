@@ -1,0 +1,4 @@
+- insert:
+    - id: work-mode-activity
+      name: '@work-mode/dsh-activity'
+      config: {}

@@ -34,14 +34,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = controller
 
         model.onStatusChange = { [weak self] in self?.updateStatus() }
-        model.onFeedback = { [weak self] in
+        model.onShortcut = { [weak self] in
             guard let self else { return }
-            // The open dropdown already shows the result; avoid a second prompt.
-            if !self.popover.isShown {
-                self.toast.show(mode: self.model.mode, enabled: self.model.isEnabled) { [weak self] panel in
-                    guard let self else { panel.orderOut(nil); return }
-                    self.openSettingsFromToast(panel)
-                }
+            if self.toast.isVisible {
+                self.model.setMode(self.model.mode.next)
+                self.toast.resetTimeout()
+                self.settingsIdleTimer?.fireDate = Date().addingTimeInterval(Self.settingsIdleTimeout)
+                return
+            }
+            if self.popover.isShown { self.popover.close() }
+            self.model.refreshLoginStatus()
+            self.toast.show(model: self.model) { [weak self] panel in
+                self?.openSettingsFromToast(panel)
             }
         }
         updateStatus()
@@ -71,15 +75,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func updateStatus() {
+        if statusItem.isVisible == model.menuBarHidden {
+            if model.menuBarHidden && !toast.isVisible && popover.isShown { popover.close() }
+            statusItem.isVisible = !model.menuBarHidden
+        }
+        guard !model.menuBarHidden else { return }
         guard let button = statusItem.button else { return }
-        button.image = StatusIcon.make(enabled: model.isEnabled, color: model.accentColor)
+        button.image = StatusIcon.make(mode: model.mode, enabled: model.isEnabled, color: model.accentColor)
         let state: String
         switch model.mode {
         case .off: state = "已关闭"
         case .on: state = "已开启 · 电脑与屏幕保持唤醒"
         case .auto: state = "自动 · " + model.autoStatusText
         }
-        toast.updateVisibleToast(mode: model.mode, enabled: model.isEnabled)
         button.toolTip = "Work Mode \(state)"
         button.setAccessibilityLabel(button.toolTip)
     }
@@ -89,21 +97,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func showMenu() {
-        guard let button = statusItem.button, !popover.isShown else { return }
-        NSApp.activate(ignoringOtherApps: true)
+        guard !model.menuBarHidden, statusItem.isVisible, let button = statusItem.button, !popover.isShown else { return }
         showPopover(anchoredTo: button)
     }
 
     private func openSettingsFromToast(_ panel: NSPanel) {
-        showMenu()
-        // If the status item is hidden, anchor to the still-visible toast.
-        if !popover.isShown, let anchor = panel.contentView {
+        // The gear's popover belongs to this screen and stays attached to
+        // the selector even when the user hides or restores the menu item.
+        if let anchor = panel.contentView {
             showPopover(anchoredTo: anchor)
         }
         if !popover.isShown { toast.dismissPinnedToast() }
     }
 
     private func showPopover(anchoredTo view: NSView) {
+        NSApp.activate(ignoringOtherApps: true)
         model.refreshLoginStatus()
         popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -182,15 +190,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         DistributedNotificationCenter.default().removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         stopMonitoringSettings()
+        toast.dismiss()
         model.shutdown()
     }
 }
 
 // A development build and an installed copy must not compete for the same hotkey.
-if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "local.anik.WorkMode")
-    .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
+if NSRunningApplication.runningApplications(withBundleIdentifier: "local.anik.WorkMode")
+    .contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
     DistributedNotificationCenter.default().postNotificationName(showMenuNotification, object: nil, deliverImmediately: true)
-    existing.activate(options: [])
     exit(0)
 }
 

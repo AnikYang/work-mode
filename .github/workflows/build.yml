@@ -26,3 +26,38 @@ jobs:
             build/Work-Mode-arm64.zip
             build/SHA256SUMS.txt
           retention-days: 14
+
+  release:
+    # Ordinary commits and pull requests only run the read-only build job.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Work Mode v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Work-Mode-Apple-Silicon
+      - name: Verify the release version and checksum
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          python3 - <<'PY'
+          import os, plistlib, re, zipfile
+          with zipfile.ZipFile('Work-Mode-arm64.zip') as app:
+              version = plistlib.loads(app.read('Work Mode.app/Contents/Info.plist'))['CFBundleShortVersionString']
+          if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) or os.environ['MESSAGE'].splitlines()[0] != f'Release Work Mode v{version}':
+              raise SystemExit('Release title must match the built application')
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              print(f'TAG=v{version}', file=env)
+          with open('release-notes.md', 'w') as notes:
+              print(os.environ['MESSAGE'].partition('\n')[2].strip(), file=notes)
+          PY
+      - name: Publish the verified download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" Work-Mode-arm64.zip SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Work Mode $TAG" --notes-file release-notes.md --latest

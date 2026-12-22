@@ -70,7 +70,7 @@ struct CodexActivitySource {
             switch threadActivity(lock: lock, id: id, query: query) {
             case .active: return .active
             case .unavailable: result = .unavailable
-            case .idle: continue
+            case .idle, .waiting: continue
             }
         }
         return result

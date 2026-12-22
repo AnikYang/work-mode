@@ -33,16 +33,54 @@ struct AccentColor: Equatable {
     func save(to defaults: UserDefaults = .standard) { defaults.set(hex, forKey: Self.storageKey) }
 }
 
+extension WorkMode {
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .on: return "开启"
+        case .auto: return "自动"
+        }
+    }
+
+    func symbolName(enabled: Bool) -> String {
+        switch self {
+        case .off: return "moon.fill"
+        case .on: return "sun.max.fill"
+        case .auto: return enabled ? "a.circle.fill" : "a.circle"
+        }
+    }
+
+    func tintColor(accent: AccentColor) -> NSColor {
+        switch self {
+        case .off: return NSColor(srgbRed: 0.55, green: 0.55, blue: 0.55, alpha: 1)
+        case .on: return accent.nsColor
+        case .auto: return .systemBlue
+        }
+    }
+
+    func symbol(enabled: Bool, accent: AccentColor, pointSize: CGFloat? = nil) -> NSImage? {
+        let tint = tintColor(accent: accent)
+        // The filled A has separate foreground and background symbol layers.
+        let palette: [NSColor] = self == .auto && enabled ? [.white, tint] : [tint]
+        var configuration = NSImage.SymbolConfiguration(paletteColors: palette)
+        if let pointSize {
+            configuration = configuration.applying(.init(pointSize: pointSize, weight: .medium))
+        }
+        return NSImage(systemSymbolName: symbolName(enabled: enabled), accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration)
+    }
+}
+
 enum StatusIcon {
     static func make(enabled: Bool, color: AccentColor) -> NSImage {
+        make(mode: enabled ? .on : .off, enabled: enabled, color: color)
+    }
+
+    static func make(mode: WorkMode, enabled: Bool, color: AccentColor) -> NSImage {
         let size = NSSize(width: 18, height: 18)
-        let symbol = NSImage(systemSymbolName: enabled ? "sun.max.fill" : "sun.max", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .medium))
-        let tint = enabled ? color.nsColor : NSColor(srgbRed: 0.55, green: 0.55, blue: 0.55, alpha: 1)
+        let symbol = mode.symbol(enabled: enabled, accent: color, pointSize: 16)
         let image = NSImage(size: size, flipped: false) { rect in
             symbol?.draw(in: rect)
-            tint.setFill()
-            rect.fill(using: .sourceAtop)
             return true
         }
         // Template images discard custom colors when drawn in the menu bar.

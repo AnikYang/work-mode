@@ -50,7 +50,7 @@ func checkAgentMonitor() {
             power.disable()
         }
     }
-    waitForSnapshot("All four probes report while Codex is running") {
+    waitForSnapshot("All probes report while Codex is running") {
         latest.states.count == AgentKind.allCases.count && latest.states[.codex] == .active
     }
     check(ownedWorkAssertions().count == 2, "A running agent holds system and display assertions")
@@ -61,6 +61,8 @@ func checkAgentMonitor() {
     waitForSnapshot("Finishing Codex leaves WorkBuddy active") { latest.states[.codex] == .idle }
     check(ownedWorkAssertions().count == 2, "Both assertions survive the handoff between agents")
 
+    states.set(.claude, .active)
+    waitForSnapshot("Claude starts working") { latest.states[.claude] == .active }
     states.set(.claude, .unavailable)
     waitForSnapshot("Unavailable is reported separately from idle") { latest.states[.claude] == .unavailable }
     states.set(.workBuddy, .idle)
@@ -68,10 +70,18 @@ func checkAgentMonitor() {
     check(!unexpectedlyIdle && ownedWorkAssertions().count == 2,
           "Unknown agent state preserves both assertions until every agent is confirmed idle")
     mustStayAwake = false
-    states.set(.claude, .idle)
-    waitForSnapshot("All agents are idle and both assertions are released") {
-        latest.states[.claude] == .idle && !latest.needsPower && !power.isEnabled
+    states.set(.claude, .waiting)
+    waitForSnapshot("Only a pending approval remains and both assertions are released") {
+        latest.states[.claude] == .waiting && !latest.needsPower && !power.isEnabled
     }
+    states.set(.claude, .unavailable)
+    waitForSnapshot("A lost waiting signal does not start new protection") {
+        latest.states[.claude] == .unavailable && !latest.needsPower
+    }
+    states.set(.claude, .active)
+    waitForSnapshot("Approval resumes protection") { latest.needsPower && power.isEnabled }
+    states.set(.claude, .idle)
+    waitForSnapshot("The last task finishes") { !latest.needsPower && !power.isEnabled }
     check(ownedWorkAssertions().isEmpty, "macOS released the automatic session's assertions")
     monitor.stop()
 

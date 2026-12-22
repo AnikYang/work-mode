@@ -22,12 +22,30 @@ final class AgentActivityMonitor {
     private var generation = 0
     private var snapshot = AgentSnapshot()
 
-    init(probes: [Probe] = [
-        Probe(.codex, every: 3, sample: CodexActivitySource().sample),
-        Probe(.workBuddy, every: 3, sample: WorkBuddyActivitySource().sample),
-        Probe(.antigravity, every: 3, sample: AntigravityActivitySource().sample),
-        Probe(.claude, every: 5, sample: ClaudeActivitySource().sample)
-    ]) {
+    convenience init() {
+        let events = AgentEvents()
+        let qoder = QoderActivitySource()
+        let kimi = KimiActivitySource()
+        var providers = [
+            Probe(.codex, every: 3, sample: CodexActivitySource().sample),
+            Probe(.workBuddy, every: 3, sample: WorkBuddyActivitySource().sample),
+            Probe(.antigravity, every: 3, sample: AntigravityActivitySource().sample),
+            Probe(.claude, every: 5, sample: ClaudeActivitySource().sample),
+            Probe(.deepSeek, every: 2, sample: DeepSeekActivitySource().sample),
+            Probe(.qoder, every: 2) {
+                events.sample(.qoder) { qoder.sample(ignoringSessions: $0) }
+            },
+            Probe(.kimi, every: 2) {
+                events.sample(.kimi) { _ in kimi.sample() }
+            }
+        ]
+        for kind in [AgentKind.cursor, .gemini, .copilot, .openCode] {
+            providers.append(Probe(kind, every: 2) { events.sample(kind) })
+        }
+        self.init(probes: providers)
+    }
+
+    init(probes: [Probe]) {
         self.probes = probes
     }
 
@@ -42,7 +60,7 @@ final class AgentActivityMonitor {
                 let state = probe.sample()
                 DispatchQueue.main.async {
                     guard let self, self.generation == session, self.snapshot.states[probe.kind] != state else { return }
-                    self.snapshot.states[probe.kind] = state
+                    self.snapshot.record(state, for: probe.kind)
                     onChange(self.snapshot)
                 }
             }

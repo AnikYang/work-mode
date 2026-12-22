@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Work Mode",
+    "description": "Report running, waiting or idle tasks to Work Mode on this Mac. Only the process identifier, timestamp and activity state are written."
+  }
+}

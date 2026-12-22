@@ -151,6 +151,9 @@ do {
 check(ownedWorkAssertions().isEmpty, "Object cleanup releases assertions")
 
 try checkAutomaticMode(defaults: defaults)
+try checkDeepSeek()
+try checkLocalAgents()
+try checkAgentIntegrations()
 checkAgentMonitor()
 
 typealias Remapper = FocusKeyRemapper

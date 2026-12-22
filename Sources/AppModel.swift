@@ -3,6 +3,8 @@ import Combine
 import ServiceManagement
 
 final class AppModel: ObservableObject {
+    private static let hiddenKey = "menuBarHidden.v1"
+    @Published private(set) var menuBarHidden = UserDefaults.standard.bool(forKey: AppModel.hiddenKey)
     @Published private(set) var mode: WorkMode = .off
     @Published private(set) var isEnabled = false
     @Published private var agentSnapshot = AgentSnapshot()
@@ -15,18 +17,19 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginError: String?
     @Published var errorMessage: String?
     var onStatusChange: (() -> Void)?
-    var onFeedback: (() -> Void)?
+    @Published private(set) var integrationNotice: String?
+    var onShortcut: (() -> Void)?
 
     private let power = PowerManager()
     private let hotKey = HotKeyManager()
     private let focusKey = FocusKeyRemapper()
     private let agents = AgentActivityMonitor()
+    private let discoveryQueue = DispatchQueue(label: "local.anik.WorkMode.discovery", qos: .utility)
+    private var discoveryTimer: DispatchSourceTimer?
+    private var discoveryGeneration = 0
 
     init(resumeKeepAwake: Bool = false) {
-        hotKey.onPress = { [weak self] in
-            guard let self else { return }
-            self.setMode(self.mode.next)
-        }
+        hotKey.onPress = { [weak self] in self?.onShortcut?() }
         restoreShortcut()
         let initial = WorkMode.initial(in: .standard)
         setMode(initial == .off && resumeKeepAwake ? .on : initial)
@@ -34,6 +37,17 @@ final class AppModel: ObservableObject {
 
     var autoStatusText: String {
         agentSnapshot.needsPower && !isEnabled ? "未能阻止自动休眠" : agentSnapshot.statusText
+    }
+
+    var canHideMenuBar: Bool {
+        shortcutAvailable && !isRecording && (shortcut != .defaultShortcut || focusKeyCaptured)
+    }
+
+    func setMenuBarHidden(_ hidden: Bool) {
+        guard hidden != menuBarHidden, !hidden || canHideMenuBar else { return }
+        menuBarHidden = hidden
+        UserDefaults.standard.set(hidden, forKey: Self.hiddenKey)
+        onStatusChange?()
     }
 
     func setMode(_ selection: WorkMode) {
@@ -47,11 +61,13 @@ final class AppModel: ObservableObject {
             return
         }
         agents.stop()
+        stopDiscovery()
         mode = selection
         selection.save(in: .standard)
         agentSnapshot = initial
         errorMessage = nil
         if selection == .auto {
+            startDiscovery()
             agents.start { [weak self] snapshot in
                 guard let self, self.mode == .auto else { return }
                 self.agentSnapshot = snapshot
@@ -64,7 +80,30 @@ final class AppModel: ObservableObject {
             }
         }
         onStatusChange?()
-        onFeedback?()
+    }
+
+    private func startDiscovery() {
+        let generation = discoveryGeneration
+        let timer = DispatchSource.makeTimerSource(queue: discoveryQueue)
+        timer.schedule(deadline: .now(), repeating: 60, leeway: .seconds(5))
+        timer.setEventHandler { [weak self] in
+            var notices = AgentIntegrations().install()
+            if let message = DeepSeekActivitySource.installIfNeeded() { notices.append(message) }
+            let text = notices.isEmpty ? nil : notices.joined(separator: "\n")
+            DispatchQueue.main.async {
+                guard let self, self.discoveryGeneration == generation, self.integrationNotice != text else { return }
+                self.integrationNotice = text
+            }
+        }
+        discoveryTimer = timer
+        timer.resume()
+    }
+
+    private func stopDiscovery() {
+        discoveryGeneration += 1
+        discoveryTimer?.cancel()
+        discoveryTimer = nil
+        integrationNotice = nil
     }
 
     private func updatePower(_ keepAwake: Bool) throws {
@@ -157,6 +196,8 @@ final class AppModel: ObservableObject {
             errorMessage = error.localizedDescription
             focusKey.restore()
             focusKeyCaptured = false
+            // Never leave the app unreachable after a hotkey conflict.
+            setMenuBarHidden(false)
         }
     }
 
@@ -168,6 +209,7 @@ final class AppModel: ObservableObject {
         } catch {
             focusKeyCaptured = false
             errorMessage = error.localizedDescription
+            setMenuBarHidden(false)
         }
     }
 
@@ -178,6 +220,7 @@ final class AppModel: ObservableObject {
     }
 
     func shutdown() {
+        stopDiscovery()
         agents.stop()
         hotKey.unregister()
         focusKey.restore()

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Work Mode",
+    "description": "向本机的 Work Mode 报告任务是否正在执行、等待回复或已空闲。仅写入进程标识、时间和状态。"
+  }
+}
